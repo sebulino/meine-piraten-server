@@ -6,6 +6,11 @@ updates:
     interval: weekly
   open-pull-requests-limit: 10
   groups:
+    # All gem security fixes in one PR. CI's bundle-audit checks the whole
+    # lockfile, so separate PRs per gem each stay red until all are merged.
+    security:
+      applies-to: security-updates
+      patterns: ["*"]
     rails:
       patterns: ["rails", "action*", "active*", "railties"]
     minor-and-patch:
