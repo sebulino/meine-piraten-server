@@ -120,7 +120,6 @@ app.response.body
 - **Deployment:** Docker image built by GitHub Actions, run with Docker Compose (see [Deployment](#deployment))
 - **Background jobs:** Solid Queue
 - **Caching:** Solid Cache
-- **WebSockets:** Solid Cable
 
 ## Getting Started
 
