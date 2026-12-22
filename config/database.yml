@@ -22,7 +22,7 @@ test:
 
 
 # Store production database in the storage/ directory, which by default
-# is mounted as a persistent Docker volume in config/deploy.yml.
+# is mounted as a persistent Docker volume (Docker Compose, file not in this repo).
 production:
   primary:
     <<: *default
