@@ -172,9 +172,6 @@ larger bumps) and pushes the image to Docker Hub as
 The workflow does **not** restart production. Pull the new image and restart the
 container on the server (Docker Compose, compose file not part of this repo).
 
-`config/deploy.yml` is a Kamal configuration that is not used for the current
-deployment; it lacks the required `KEYCLOAK_CLIENT_SECRET`, Telegram and APNs variables.
-
 ### API Authentication
 
 Sign the user in via PiratenSSO (Authorization Code flow with PKCE) and send the access token with each request:
