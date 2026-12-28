@@ -1,0 +1,161 @@
+name: Security gem updates
+
+# When the nightly CI run on main fails, updates every gem that bundle-audit
+# reports as vulnerable and opens one pull request with the result. It never
+# merges: a person reviews the pull request.
+#
+# Dependabot does not cover this reliably: it uses a different advisory
+# database than bundle-audit, and its weekly PRs can miss a flagged gem.
+#
+# Opening the PR needs the repository setting "Allow GitHub Actions to create
+# and approve pull requests" (Settings > Actions > General). Without it, the
+# branch is still pushed and a link to open the PR is posted on the nightly
+# failure issue.
+#
+# Note: workflow_run triggers only use the copy of this file on the default
+# branch, so changes here take effect after merging to main.
+
+on:
+  workflow_run:
+    workflows: [ CI ]
+    types: [ completed ]
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write        # push the update branch
+  pull-requests: write   # open the pull request
+  actions: write         # start CI on the update branch
+  issues: write          # comment on the nightly failure issue
+
+concurrency:
+  group: security-gem-updates
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: Update vulnerable gems
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'schedule' &&
+       github.event.workflow_run.conclusion == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BRANCH: automation/security-gem-updates
+      BOT_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      # No bundler-cache: it freezes the lockfile, and this job only resolves
+      # versions. It never installs or runs the updated gems; CI does that with
+      # a read-only token.
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: .ruby-version
+
+      - name: Update vulnerable gems in the lockfile
+        id: update
+        run: |
+          version=$(sed -nE 's/^    bundler-audit \(([0-9.]+)\)$/\1/p' Gemfile.lock)
+          gem install bundler-audit --version "$version" --no-document
+          bundle-audit update
+
+          # bundle-audit exits with 1 when it finds something
+          audit() { bundle-audit check --format json > "$1" || [ "$?" -eq 1 ]; jq -e '.results' "$1" > /dev/null; }
+          audit "$RUNNER_TEMP/before.json"
+
+          mapfile -t gems < <(jq -r '[.results[] | select(.type == "unpatched_gem") | .gem.name] | unique[]' "$RUNNER_TEMP/before.json")
+          if [ "${#gems[@]}" -eq 0 ]; then
+            echo "::notice::No vulnerable gems; the nightly run failed for another reason."
+            exit 0
+          fi
+          printf 'Vulnerable: %s\n' "${gems[@]}"
+
+          bundle lock --conservative --update "${gems[@]}"
+          if git diff --quiet -- Gemfile.lock; then
+            echo "::warning::No newer version can be installed for: ${gems[*]}. Another gem or the Gemfile may hold them back."
+            exit 0
+          fi
+          audit "$RUNNER_TEMP/after.json"
+
+          {
+            echo "\`bundle-audit\` reports known vulnerabilities in the current \`Gemfile.lock\`. This updates the affected gems."
+            echo
+            echo "**Fixes**"
+            jq -r --slurpfile after "$RUNNER_TEMP/after.json" '
+              def key: [.gem.name, .advisory.id];
+              ([$after[0].results[] | select(.type == "unpatched_gem") | key]) as $left
+              | [.results[] | select(.type == "unpatched_gem") | select(key as $k | $left | index([$k]) | not)]
+              | unique_by(key)[]
+              | "- `\(.gem.name)` \(.gem.version): [\(.advisory.id)](\(.advisory.url)) (\(.advisory.criticality // "unrated"))"
+            ' "$RUNNER_TEMP/before.json"
+            jq -r '
+              [.results[] | select(.type == "unpatched_gem")] | unique_by([.gem.name, .advisory.id])
+              | if length > 0 then "\n**Still vulnerable, needs a manual fix**", (.[] | "- `\(.gem.name)` \(.gem.version): [\(.advisory.id)](\(.advisory.url))") else empty end
+            ' "$RUNNER_TEMP/after.json"
+            echo
+            echo "**Version changes**"
+            echo '```diff'
+            git diff --unified=0 -- Gemfile.lock | grep -E '^[+-]    [a-zA-Z0-9]' || true
+            echo '```'
+            echo
+            echo "Review the changes and check that CI is green before merging. Merging publishes a new Docker image; production still needs a restart."
+          } > "$RUNNER_TEMP/body.md"
+          cat "$RUNNER_TEMP/body.md" >> "$GITHUB_STEP_SUMMARY"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Push the update branch
+        id: push
+        if: steps.update.outputs.changed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "$BOT_EMAIL"
+          git switch --create "$BRANCH"
+          git commit --quiet --message "fix(deps): Update gems with known vulnerabilities" -- Gemfile.lock
+
+          lease=""
+          if git fetch --quiet origin "$BRANCH" 2>/dev/null; then
+            lease=$(git rev-parse FETCH_HEAD)
+            if git log --format=%ae "origin/main..$lease" | grep -Fxvq "$BOT_EMAIL"; then
+              echo "::warning::Someone else committed to $BRANCH, leaving it alone."
+              exit 0
+            fi
+            if git diff --quiet "$lease" HEAD && git merge-base --is-ancestor origin/main "$lease"; then
+              echo "$BRANCH already contains this update."
+              echo "ready=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          git push --force-with-lease="$BRANCH:$lease" origin "HEAD:refs/heads/$BRANCH"
+
+          # Pushes made with the workflow token do not trigger CI by themselves
+          gh workflow run ci.yml --ref "$BRANCH"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Open or update the pull request
+        if: steps.push.outputs.ready == 'true'
+        run: |
+          pr=$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')
+          if [ -n "$pr" ]; then
+            gh pr edit "$pr" --body-file "$RUNNER_TEMP/body.md"
+            exit 0
+          fi
+
+          if gh pr create --base main --head "$BRANCH" --label dependencies \
+              --title "fix(deps): Update gems with known vulnerabilities" \
+              --body-file "$RUNNER_TEMP/body.md"; then
+            exit 0
+          fi
+
+          link="$GITHUB_SERVER_URL/$GH_REPO/compare/main...$BRANCH?expand=1"
+          echo "::warning::Could not open the pull request. Open it here: $link"
+          issue=$(gh issue list --label ci-nightly-failure --state open --limit 1 --json number --jq '.[0].number // empty')
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "The gem updates are ready on \`$BRANCH\`. Open the pull request here: $link"
+          fi
