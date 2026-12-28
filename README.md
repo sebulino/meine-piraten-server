@@ -162,6 +162,12 @@ CI (`.github/workflows/ci.yml`) runs lint, security scans, both test suites
 and a Docker build/boot smoke test on every pull request, on every push to `main`
 and once a day (so newly published security advisories fail the build).
 
+When the nightly run fails because of vulnerable gems,
+`.github/workflows/security-gem-updates.yml` updates them and opens a pull request.
+It never merges. Opening the pull request needs the repository setting "Allow GitHub
+Actions to create and approve pull requests"; without it, a link is posted on the
+nightly failure issue instead.
+
 ### Deployment
 
 Every push to `main` runs `.github/workflows/build-and-deploy.yml`. It bumps the
