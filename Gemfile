@@ -17,9 +17,9 @@ gem "stimulus-rails"
 # Build JSON APIs with ease [https://github.com/rails/jbuilder]
 gem "jbuilder"
 gem "devise", "~> 5.0"
-gem "omniauth_openid_connect", "~> 0.8"
+gem "omniauth_openid_connect", "~> 0.9"
 gem "omniauth-rails_csrf_protection", "~> 2.0"
-gem "jwt", "~> 3.5"
+gem "jwt", "~> 3.6"
 gem "apnotic"
 
 # Use Active Model has_secure_password [https://guides.rubyonrails.org/active_model_basics.html#securepassword]
